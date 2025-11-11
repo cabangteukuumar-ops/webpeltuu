@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Peta Data Pelanggan</title>
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+
+  <!-- SheetJS (baca Excel) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+  <style>
+    body {
+      margin: 0;
+      font-family: "Segoe UI", sans-serif;
+    }
+
+    #map {
+      position: absolute;
+      top: 0;
+      left: 250px;
+      right: 0;
+      bottom: 0;
+    }
+
+    #sidebar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: 250px;
+      background: #f9f9f9;
+      border-right: 1px solid #ccc;
+      padding: 15px;
+      overflow-y: auto;
+      box-shadow: 2px 0 6px rgba(0,0,0,0.1);
+    }
+
+    h2 { color: #005b96; margin-top: 0; }
+
+    label { font-weight: bold; display: block; margin-top: 10px; }
+
+    input[type=file], select, input[type=text] {
+      width: 100%;
+      padding: 6px;
+      margin-top: 5px;
+      margin-bottom: 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      box-sizing: border-box;
+    }
+
+    #polygonInfo {
+      font-size: 0.9em;
+      background: #eef5ff;
+      padding: 6px;
+      border-radius: 6px;
+      margin-top: 5px;
+    }
+
+    ul {
+      font-size: 0.85em;
+      margin: 5px 0 0 15px;
+      padding: 0;
+    }
+
+    .footer {
+      font-size: 0.8em;
+      color: #777;
+      margin-top: 15px;
+    }
+
+    .marker-circle {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      opacity: 0.9;
+      border: 1px solid #fff;
+    }
+  </style>
+</head>
+<body>
+  <div id="sidebar">
+    <h2>Peta Pelanggan</h2>
+
+    <label>Unggah File Excel</label>
+    <input type="file" id="excelFile" accept=".xlsx, .xls" />
+
+    <label>Cari Nama Pelanggan</label>
+    <input type="text" id="searchBox" placeholder="Ketik nama..." />
+
+    <label>Filter Desa</label>
+    <select id="desaFilter"><option value="">Semua Desa</option></select>
+
+    <label>Filter Kelompok</label>
+    <select id="kelompokFilter"><option value="">Semua Kelompok</option></select>
+
+    <hr>
+    <p><b>Info Poligon:</b></p>
+    <div id="polygonInfo">Belum ada area digambar.</div>
+
+    <div class="footer">© Peta Pelanggan Interaktif (Ringan)</div>
+  </div>
+
+  <div id="map"></div>
+
+  <script>
+    // Inisialisasi peta
+    const map = L.map('map').setView([-6.2, 106.8], 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '© OpenStreetMap contributors'
+    }).addTo(map);
+
+    const pelangganLayer = L.layerGroup().addTo(map);
+    const drawnItems = new L.FeatureGroup().addTo(map);
+    const drawControl = new L.Control.Draw({
+      draw: { polygon: true, rectangle: true, polyline: false, circle: false, circlemarker: false, marker: false },
+      edit: { featureGroup: drawnItems }
+    });
+    map.addControl(drawControl);
+
+    let semuaData = [];
+
+    const warnaKelompok = {
+      'A': '#ff4d4d',
+      'B': '#4da6ff',
+      'C': '#00cc66',
+      'default': '#999'
+    };
+
+    // Event menggambar poligon
+    map.on(L.Draw.Event.CREATED, function (e) {
+      const layer = e.layer;
+      drawnItems.addLayer(layer);
+      hitungPelangganDalamPoligon(layer);
+    });
+
+    // Hitung jumlah pelanggan & tampilkan ID-nya di sidebar
+    function hitungPelangganDalamPoligon(polygon) {
+      let count = 0;
+      let idList = [];
+
+      pelangganLayer.eachLayer(marker => {
+        if (polygon.getBounds().contains(marker.getLatLng())) {
+          const id = marker.options.dataId || "(tanpa ID)";
+          idList.push(id);
+          count++;
+        }
+      });
+
+      let html = `<b>${count}</b> pelanggan berada dalam area.`;
+      if (count > 0) {
+        html += "<br><b>ID Pelanggan:</b><ul>";
+        idList.forEach(id => html += `<li>${id}</li>`);
+        html += "</ul>";
+      }
+      document.getElementById('polygonInfo').innerHTML = html;
+    }
+
+    // Baca file Excel
+    document.getElementById('excelFile').addEventListener('change', function(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const data = new Uint8Array(e.target.result);
+        const workbook = XLSX.read(data, { type: 'array' });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        semuaData = XLSX.utils.sheet_to_json(sheet);
+        isiFilter(semuaData);
+        tampilkanData(semuaData);
+      };
+      reader.readAsArrayBuffer(file);
+    });
+
+    // Isi dropdown filter
+    function isiFilter(data) {
+      const desaSet = new Set();
+      const kelompokSet = new Set();
+
+      data.forEach(row => {
+        if (row.Desa) desaSet.add(row.Desa);
+        if (row.kelompok) kelompokSet.add(row.kelompok);
+      });
+
+      const desaSelect = document.getElementById('desaFilter');
+      const kelompokSelect = document.getElementById('kelompokFilter');
+
+      desaSelect.innerHTML = '<option value="">Semua Desa</option>';
+      kelompokSelect.innerHTML = '<option value="">Semua Kelompok</option>';
+
+      desaSet.forEach(d => desaSelect.innerHTML += `<option value="${d}">${d}</option>`);
+      kelompokSet.forEach(k => kelompokSelect.innerHTML += `<option value="${k}">${k}</option>`);
+    }
+
+    // Tampilkan data pelanggan di peta
+    function tampilkanData(data) {
+      pelangganLayer.clearLayers();
+
+      data.forEach(row => {
+        const lat = parseFloat(row.latitude);
+        const lon = parseFloat(row.longitude);
+        if (!lat || !lon) return;
+
+        const kelompok = row.kelompok || 'default';
+        const color = warnaKelompok[kelompok] || warnaKelompok['default'];
+
+        const icon = L.divIcon({
+          className: '',
+          html: `<div class="marker-circle" style="background:${color};"></div>`,
+          iconSize: [10, 10]
+        });
+
+        const marker = L.marker([lat, lon], { icon: icon, dataId: row["id pelanggan"] })
+          .bindTooltip(`
+            <b>${row.nama}</b><br>
+            ID: ${row['id pelanggan']}<br>
+            Kelompok: ${kelompok}<br>
+            Desa: ${row.Desa || '-'}<br>
+            Kecamatan: ${row.Kecamatan || '-'}
+          `, { direction: 'top' });
+
+        pelangganLayer.addLayer(marker);
+      });
+    }
+
+    // Filter & pencarian
+    function filterData() {
+      const nama = document.getElementById('searchBox').value.toLowerCase();
+      const desa = document.getElementById('desaFilter').value;
+      const kelompok = document.getElementById('kelompokFilter').value;
+
+      const hasil = semuaData.filter(row => {
+        const cocokNama = row.nama?.toLowerCase().includes(nama);
+        const cocokDesa = desa === "" || row.Desa === desa;
+        const cocokKelompok = kelompok === "" || row.kelompok === kelompok;
+        return cocokNama && cocokDesa && cocokKelompok;
+      });
+
+      tampilkanData(hasil);
+    }
+
+    document.getElementById('searchBox').addEventListener('input', filterData);
+    document.getElementById('desaFilter').addEventListener('change', filterData);
+    document.getElementById('kelompokFilter').addEventListener('change', filterData);
+  </script>
+</body>
+</html>
